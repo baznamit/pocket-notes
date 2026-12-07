@@ -29,7 +29,13 @@ jobs:
       DEBUG: "true"
       ALLOWED_HOSTS: localhost,127.0.0.1,testserver
       DATABASE_URL: postgresql://pocket_notes@localhost:5432/pocket_notes
+      MIGRATION_DATABASE_URL: postgresql://pocket_notes@localhost:5432/pocket_notes
+      DATABASE_SSLMODE: disable
+      DATABASE_SEARCH_PATH: pocket_notes
+      DATABASE_CONNECT_TIMEOUT: "10"
+      DATABASE_CONN_MAX_AGE: "0"
       PGPASSWORD: ci-password
+      TEST_DATABASE_TEMPLATE_URL: postgresql://pocket_notes@localhost:5432/pocket_notes_test_template
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,6 +46,15 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: python manage.py check
-      - run: python manage.py migrate --noinput
-      - run: python manage.py test
+      - name: Create application schema
+        run: psql "$DATABASE_URL" -c 'CREATE SCHEMA pocket_notes AUTHORIZATION pocket_notes;'
+      - name: Create Django test database template
+        run: |
+          psql "$DATABASE_URL" -c 'CREATE DATABASE pocket_notes_test_template TEMPLATE template0;'
+          psql "$TEST_DATABASE_TEMPLATE_URL" -c 'CREATE SCHEMA pocket_notes AUTHORIZATION pocket_notes;'
+          test_schema=$(psql "$TEST_DATABASE_TEMPLATE_URL" -Atc "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'pocket_notes';")
+          test "$test_schema" = pocket_notes
+          echo "Verified pocket_notes schema in Django test database template."
+      - run: scripts/migrate.sh migrate --noinput
+      - run: python manage.py test --verbosity 2
       - run: python manage.py collectstatic --noinput
