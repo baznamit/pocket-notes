@@ -5,5 +5,9 @@
   <p class="eyebrow">A little space for your thoughts</p>
   <h1>Your notes, in one quiet place.</h1>
   <p class="intro">A simple personal notepad is on its way.</p>
+  <form method="post" action="{% url 'logout' %}">
+    {% csrf_token %}
+    <button type="submit">Sign out</button>
+  </form>
 </section>
 {% endblock %}

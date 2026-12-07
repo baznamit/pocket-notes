@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -450,11 +451,174 @@ class FoundationTests(TestCase):
         self.assertTrue(database_name.startswith("test_"), database_name)
         self.assertEqual(schema_name, "pocket_notes")
 
-    def test_homepage_renders_placeholder(self):
+    def test_homepage_requires_authentication(self):
+        response = self.client.get(reverse("home"), follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertRedirects(response, f"{reverse('login')}?next={reverse('home')}")
+        self.assertContains(response, "Sign in")
+
+    def test_health_is_accessible_without_authentication(self):
+        response = self.client.get(reverse("health"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"ok")
+
+    def test_authenticated_private_page_is_not_cacheable(self):
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        self.client.force_login(user)
         response = self.client.get(reverse("home"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Your notes, in one quiet place.")
+        self.assertEqual(
+            response["Cache-Control"],
+            "max-age=0, no-cache, no-store, must-revalidate, private",
+        )
+
+    def test_login_success_and_safe_next_redirect(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        response = self.client.post(
+            reverse("login"),
+            {
+                "username": "owner",
+                "password": "a-long-test-password",
+                "next": reverse("home"),
+            },
+        )
+
+        self.assertRedirects(response, reverse("home"))
+        self.assertEqual(self.client.get(reverse("home")).status_code, 200)
+
+    def test_external_login_redirect_is_rejected(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        response = self.client.post(
+            reverse("login"),
+            {
+                "username": "owner",
+                "password": "a-long-test-password",
+                "next": "https://attacker.example/",
+            },
+        )
+
+        self.assertRedirects(response, reverse("home"))
+
+    def test_invalid_credentials_do_not_authenticate(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        response = self.client.post(
+            reverse("login"), {"username": "owner", "password": "wrong"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "username or password was incorrect")
+        self.assertEqual(self.client.get(reverse("home")).status_code, 302)
+
+    def test_logout_is_post_only_and_clears_authentication(self):
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        self.client.force_login(user)
+
+        self.assertEqual(self.client.get(reverse("logout")).status_code, 405)
+        response = self.client.post(reverse("logout"))
+
+        self.assertRedirects(response, reverse("login"))
+        self.assertEqual(self.client.get(reverse("home")).status_code, 302)
+
+    def test_login_and_logout_enforce_csrf(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        client = self.client_class(enforce_csrf_checks=True)
+        client.get(reverse("login"))
+
+        self.assertEqual(
+            client.post(
+                reverse("login"),
+                {"username": "owner", "password": "a-long-test-password"},
+            ).status_code,
+            403,
+        )
+        client.force_login(get_user_model().objects.get(username="owner"))
+        token_response = client.get(reverse("login"))
+        token = (
+            re.search(
+                rb'name="csrfmiddlewaretoken" value="([^"]+)"', token_response.content
+            )
+            .group(1)
+            .decode()
+        )
+        self.assertEqual(client.post(reverse("logout")).status_code, 403)
+        self.assertEqual(
+            client.post(reverse("logout"), {"csrfmiddlewaretoken": token}).status_code,
+            302,
+        )
+
+    def test_axes_successful_login_resets_username_failures(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        login_url = reverse("login")
+        for _ in range(4):
+            self.client.post(login_url, {"username": "owner", "password": "wrong"})
+        success = self.client.post(
+            login_url, {"username": "owner", "password": "a-long-test-password"}
+        )
+        self.assertRedirects(success, reverse("home"))
+        self.client.logout()
+
+        for _ in range(4):
+            self.client.post(login_url, {"username": "owner", "password": "wrong"})
+        success = self.client.post(
+            login_url, {"username": "owner", "password": "a-long-test-password"}
+        )
+        self.assertRedirects(success, reverse("home"))
+
+    def test_axes_locks_by_username_after_five_failures(self):
+        from django.contrib.auth import get_user_model
+
+        user_model = get_user_model()
+        user_model.objects.create_user(
+            username="owner", password="a-long-test-password"
+        )
+        user_model.objects.create_user(
+            username="another-owner", password="another-test-password"
+        )
+        login_url = reverse("login")
+
+        for _ in range(5):
+            self.client.post(login_url, {"username": "owner", "password": "wrong"})
+        locked = self.client.post(
+            login_url, {"username": "owner", "password": "a-long-test-password"}
+        )
+        self.assertEqual(locked.status_code, 429)
+
+        unaffected = self.client.post(
+            login_url,
+            {"username": "another-owner", "password": "another-test-password"},
+        )
+        self.assertRedirects(unaffected, reverse("home"))
 
     def test_health_is_successful_and_database_independent(self):
         with self.assertNumQueries(0):
