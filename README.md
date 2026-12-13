@@ -112,10 +112,12 @@ environment, never the web service environment. The web process continues to
 use `DATABASE_URL`.
 This repository does not execute migrations against Supabase.
 
-`BACKUP_DATABASE_URL` is reserved for future backup and recovery operations and
-is never loaded by Django. Future `pg_dump` tooling should use the dedicated
-read-only `pocket_notes_backup` role and that URL only in the backup job. No
-backup system is included here.
+`BACKUP_DATABASE_URL` is used only by the separate encrypted backup workflow
+and is never loaded by Django. The workflow requires the dedicated read-only
+`pocket_notes_backup` role. See [backup and restore](docs/backup-and-restore.md)
+for its enablement gate, required GitHub settings, and manual recovery drill.
+The workflow remains disabled until its connection and restore procedure have
+been validated.
 
 ### Supabase target
 
@@ -150,7 +152,7 @@ See `.env.example` for the full template. Required settings are:
 | `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` | Django configuration |
 | `DATABASE_URL` | Runtime PostgreSQL connection only |
 | `MIGRATION_DATABASE_URL` | Required only by `scripts/migrate.sh` |
-| `BACKUP_DATABASE_URL` | Reserved for isolated backup tooling; not read by Django |
+| `BACKUP_DATABASE_URL` | Dedicated read-only backup connection for the separate encrypted backup workflow; not read by Django |
 | `DATABASE_SSLMODE`, `DATABASE_SSLROOTCERT` | TLS mode and optional CA path; production requires verified TLS and a CA |
 | `DATABASE_SEARCH_PATH` | Must be `pocket_notes` |
 | `DATABASE_CONNECT_TIMEOUT` | Positive connection timeout in seconds |

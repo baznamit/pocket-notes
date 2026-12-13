@@ -5,7 +5,10 @@ import ssl
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
@@ -13,15 +16,19 @@ from django.db import connection
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import reverse
 
-from config.env import (
+from config.database_roles import (
     BACKUP_DATABASE_USERNAME,
     MIGRATION_DATABASE_USERNAME,
     RUNTIME_DATABASE_USERNAME,
+)
+from config.env import (
     read_bool,
     read_csv,
     read_database_url,
     validate_database_role,
 )
+from scripts.backup import BackupError, create_backup
+from scripts.backup import main as backup_main
 from scripts.migrate import prepare_migration_environment
 
 
@@ -94,6 +101,375 @@ class DatabaseEnvironmentTests(SimpleTestCase):
             ):
                 read_database_url(debug=True)
 
+
+class BackupScriptTests(SimpleTestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.temp_root = self.root / "temporary"
+        self.temp_root.mkdir()
+        self.output_dir = self.root / "output"
+        self.ca_certificate = self.root / "supabase-ca.crt"
+        self.ca_certificate.write_text("test certificate", encoding="utf-8")
+        self.password = "a-secret-test-password"
+        self.environ = {
+            **os.environ,
+            "BACKUP_DATABASE_URL": (
+                f"postgresql://{BACKUP_DATABASE_USERNAME}:{self.password}"
+                "@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+            ),
+            "AGE_RECIPIENT": "age1test-public-recipient",
+            "DATABASE_SSLROOTCERT": str(self.ca_certificate),
+            "TMPDIR": str(self.temp_root),
+            "AWS_SECRET_ACCESS_KEY": "test-ambient-secret",
+            "GITHUB_TOKEN": "test-github-token",
+            "PGPASSWORD": "test-pg-password",
+            "PGSERVICEFILE": "/tmp/ambient-service-file",
+        }
+
+    def _mock_commands(self, *, failure=None, failure_output=""):
+        def run(args, **kwargs):
+            command = args[0]
+            if args[1:] == ["--version"]:
+                output = (
+                    f"{command} (PostgreSQL) 17.6"
+                    if command in {"pg_dump", "pg_restore"}
+                    else "1.2.1"
+                )
+                return subprocess.CompletedProcess(args, 0, stdout=output)
+
+            if command == "pg_dump":
+                if failure == "pg_dump":
+                    archive_path = Path(args[args.index("--file") + 1])
+                    archive_path.write_bytes(b"partial plaintext archive")
+                    raise subprocess.CalledProcessError(1, args, stderr=failure_output)
+                passfile = Path(kwargs["env"]["PGPASSFILE"])
+                self.assertEqual(passfile.stat().st_mode & 0o777, 0o600)
+                self.assertIn(self.password, passfile.read_text(encoding="utf-8"))
+                archive_path = Path(args[args.index("--file") + 1])
+                archive_path.write_bytes(b"postgres custom archive")
+            elif command == "pg_restore":
+                self.assertNotIn("PGPASSFILE", kwargs["env"])
+                if failure == "archive":
+                    raise subprocess.CalledProcessError(1, args, stderr=failure_output)
+            elif command == "age":
+                self.assertNotIn("PGPASSFILE", kwargs["env"])
+                if failure == "encryption" and "--encrypt" in args:
+                    kwargs["stdout"].write(b"partial ciphertext")
+                    raise subprocess.CalledProcessError(1, args, stderr=failure_output)
+                if "--encrypt" in args:
+                    kwargs["stdout"].write(b"age-encryption.org/v1\nmock ciphertext")
+            else:
+                self.fail(f"Unexpected command: {command}")
+
+            return subprocess.CompletedProcess(args, 0, stdout="")
+
+        return run
+
+    def _assert_temporary_files_removed(self):
+        self.assertEqual(list(self.temp_root.iterdir()), [])
+        if self.output_dir.exists():
+            self.assertEqual(list(self.output_dir.iterdir()), [])
+
+    def test_missing_backup_url_is_rejected(self):
+        environment = dict(self.environ)
+        environment.pop("BACKUP_DATABASE_URL")
+
+        with self.assertRaisesMessage(BackupError, "BACKUP_DATABASE_URL is required."):
+            create_backup(output_dir=self.output_dir, environ=environment)
+
+    def test_incorrect_database_role_is_rejected(self):
+        environment = dict(self.environ)
+        environment["BACKUP_DATABASE_URL"] = (
+            f"postgresql://{RUNTIME_DATABASE_USERNAME}:{self.password}"
+            "@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+        )
+
+        with self.assertRaisesMessage(
+            BackupError,
+            "BACKUP_DATABASE_URL must use the dedicated backup database role.",
+        ):
+            create_backup(output_dir=self.output_dir, environ=environment)
+
+    def test_missing_age_recipient_is_rejected(self):
+        environment = dict(self.environ)
+        environment.pop("AGE_RECIPIENT")
+
+        with self.assertRaisesMessage(BackupError, "AGE_RECIPIENT is required."):
+            create_backup(output_dir=self.output_dir, environ=environment)
+
+    def test_database_url_query_parameters_are_rejected(self):
+        environment = dict(self.environ)
+        environment["BACKUP_DATABASE_URL"] += "?sslmode=disable"
+
+        with self.assertRaisesMessage(
+            BackupError,
+            "BACKUP_DATABASE_URL must not contain query parameters or a fragment.",
+        ):
+            create_backup(output_dir=self.output_dir, environ=environment)
+
+    def test_database_url_fragments_are_rejected(self):
+        environment = dict(self.environ)
+        environment["BACKUP_DATABASE_URL"] += "#unexpected"
+
+        with self.assertRaisesMessage(
+            BackupError,
+            "BACKUP_DATABASE_URL must not contain query parameters or a fragment.",
+        ):
+            create_backup(output_dir=self.output_dir, environ=environment)
+
+    def test_pgpass_escaping_handles_colons_and_backslashes(self):
+        from scripts.backup import _pgpass_escape
+
+        self.assertEqual(_pgpass_escape(r"alpha:beta\gamma"), r"alpha\:beta\\gamma")
+
+    def test_pg_dump_failure_cleans_plaintext_and_partial_files(self):
+        with patch(
+            "scripts.backup.subprocess.run",
+            side_effect=self._mock_commands(failure="pg_dump"),
+        ):
+            with self.assertRaisesMessage(BackupError, "pg_dump failed."):
+                create_backup(output_dir=self.output_dir, environ=self.environ)
+
+        self._assert_temporary_files_removed()
+
+    def test_archive_validation_failure_cleans_plaintext_and_partial_files(self):
+        with patch(
+            "scripts.backup.subprocess.run",
+            side_effect=self._mock_commands(failure="archive"),
+        ):
+            with self.assertRaisesMessage(BackupError, "Archive validation failed."):
+                create_backup(output_dir=self.output_dir, environ=self.environ)
+
+        self._assert_temporary_files_removed()
+
+    def test_encryption_failure_cleans_plaintext_and_partial_files(self):
+        with patch(
+            "scripts.backup.subprocess.run",
+            side_effect=self._mock_commands(failure="encryption"),
+        ):
+            with self.assertRaisesMessage(BackupError, "Encryption failed."):
+                create_backup(output_dir=self.output_dir, environ=self.environ)
+
+        self._assert_temporary_files_removed()
+
+    def test_non_age_output_is_rejected_and_cleaned(self):
+        command_runner = self._mock_commands()
+
+        def run(args, **kwargs):
+            if args[0] == "age" and "--encrypt" in args:
+                kwargs["stdout"].write(b"plaintext mislabelled as age")
+                return subprocess.CompletedProcess(args, 0)
+            return command_runner(args, **kwargs)
+
+        with patch("scripts.backup.subprocess.run", side_effect=run):
+            with self.assertRaisesMessage(
+                BackupError, "age output is not a valid encrypted archive."
+            ):
+                create_backup(output_dir=self.output_dir, environ=self.environ)
+
+        self._assert_temporary_files_removed()
+
+    def test_success_leaves_only_an_encrypted_archive(self):
+        calls = []
+        command_runner = self._mock_commands()
+
+        def record_call(args, **kwargs):
+            calls.append((args, kwargs))
+            return command_runner(args, **kwargs)
+
+        with patch("scripts.backup.subprocess.run", side_effect=record_call):
+            archive = create_backup(output_dir=self.output_dir, environ=self.environ)
+
+        self.assertRegex(archive.name, r"^pocket-notes-\d{8}T\d{6}Z\.pgdump\.age$")
+        self.assertEqual(
+            archive.read_bytes(), b"age-encryption.org/v1\nmock ciphertext"
+        )
+        self.assertEqual(list(self.output_dir.iterdir()), [archive])
+        self.assertEqual(list(self.temp_root.iterdir()), [])
+
+        dump_args, dump_kwargs = next(
+            (args, kwargs)
+            for args, kwargs in calls
+            if args[0] == "pg_dump" and "--version" not in args
+        )
+        expected_dump_arguments = (
+            "pg_dump",
+            "--no-password",
+            "--format=custom",
+            "--schema",
+            "pocket_notes",
+            "--no-owner",
+            "--no-privileges",
+            "--file",
+        )
+        self.assertEqual(dump_args[:-1], list(expected_dump_arguments))
+        self.assertEqual(len(dump_args), len(expected_dump_arguments) + 1)
+        self.assertEqual(Path(dump_args[-1]).name, "pocket_notes.pgdump")
+        self.assertNotIn(self.password, " ".join(dump_args))
+        self.assertNotIn(BACKUP_DATABASE_USERNAME, dump_args)
+        system_keys = {
+            key for key in ("PATH", "TMPDIR") if self.environ.get(key) is not None
+        }
+        postgres_environment = dump_kwargs["env"]
+        self.assertEqual(
+            set(postgres_environment),
+            system_keys
+            | {
+                "PGPASSFILE",
+                "PGSSLMODE",
+                "PGSSLROOTCERT",
+                "PGCONNECT_TIMEOUT",
+                "PGAPPNAME",
+                "PGHOST",
+                "PGPORT",
+                "PGUSER",
+                "PGDATABASE",
+            },
+        )
+        self.assertEqual(postgres_environment["PGUSER"], BACKUP_DATABASE_USERNAME)
+        self.assertEqual(
+            postgres_environment["PGHOST"], "aws-0-ap-southeast-1.pooler.supabase.com"
+        )
+        self.assertEqual(postgres_environment["PGPORT"], "5432")
+        self.assertEqual(postgres_environment["PGDATABASE"], "postgres")
+        self.assertEqual(postgres_environment["PGSSLMODE"], "verify-full")
+        self.assertEqual(
+            postgres_environment["PGSSLROOTCERT"], str(self.ca_certificate)
+        )
+
+        for args, kwargs in calls:
+            environment = kwargs["env"]
+            argument_text = " ".join(args)
+            self.assertNotIn(self.password, argument_text)
+            self.assertNotIn(self.environ["BACKUP_DATABASE_URL"], argument_text)
+            self.assertNotIn(self.environ["AWS_SECRET_ACCESS_KEY"], argument_text)
+            self.assertNotIn(self.environ["GITHUB_TOKEN"], argument_text)
+            self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
+            self.assertNotIn("GITHUB_TOKEN", environment)
+            self.assertNotIn("BACKUP_DATABASE_URL", environment)
+            self.assertNotIn("DATABASE_URL", environment)
+            self.assertNotIn("MIGRATION_DATABASE_URL", environment)
+            self.assertNotIn("PGPASSWORD", environment)
+            if args[0] == "pg_dump" and args[1:] != ["--version"]:
+                continue
+            self.assertEqual(set(environment), system_keys)
+
+        for args, _kwargs in calls:
+            if args[0] == "pg_dump" and args[1:] == ["--version"]:
+                self.assertEqual(args, ["pg_dump", "--version"])
+            elif args[0] == "pg_restore" and args[1:] == ["--version"]:
+                self.assertEqual(args, ["pg_restore", "--version"])
+
+        restore_args, restore_kwargs = next(
+            (args, kwargs)
+            for args, kwargs in calls
+            if args[0] == "pg_restore" and args[1:2] != ["--version"]
+        )
+        self.assertEqual(restore_args, ["pg_restore", "--list", restore_args[-1]])
+        self.assertEqual(len(restore_args), 3)
+        self.assertEqual(Path(restore_args[-1]).name, "pocket_notes.pgdump")
+        self.assertEqual(set(restore_kwargs["env"]), system_keys)
+
+    def test_credentials_are_redacted_from_errors_and_process_arguments(self):
+        calls = []
+        command_runner = self._mock_commands(
+            failure="pg_dump", failure_output=self.password
+        )
+
+        def record_call(args, **kwargs):
+            calls.append((args, kwargs))
+            return command_runner(args, **kwargs)
+
+        error_output = StringIO()
+        with (
+            patch("scripts.backup.subprocess.run", side_effect=record_call),
+            redirect_stderr(error_output),
+        ):
+            result = backup_main(
+                ["--output-dir", str(self.output_dir)], environ=self.environ
+            )
+
+        self.assertEqual(result, 1)
+        self.assertNotIn(self.password, error_output.getvalue())
+        self.assertTrue(all(self.password not in " ".join(args) for args, _ in calls))
+        self._assert_temporary_files_removed()
+
+    @skipUnless(
+        shutil.which("age") and shutil.which("age-keygen"),
+        "age and age-keygen are required for the encryption round-trip test.",
+    )
+    def test_real_age_encryption_round_trip_uses_and_cleans_temporary_identity(self):
+        test_directory = Path(tempfile.mkdtemp(prefix="age-round-trip-", dir=self.root))
+        identity = test_directory / "test-identity.txt"
+        plaintext = test_directory / "synthetic.pgdump"
+        ciphertext = test_directory / "synthetic.pgdump.age"
+        decrypted = test_directory / "synthetic-restored.pgdump"
+        safe_environment = {
+            key: os.environ[key]
+            for key in ("PATH", "TMPDIR")
+            if os.environ.get(key) is not None
+        }
+        expected_bytes = b"synthetic PostgreSQL archive for age integration test\n"
+
+        try:
+            subprocess.run(
+                [shutil.which("age-keygen"), "-o", str(identity)],
+                check=True,
+                env=safe_environment,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            identity.chmod(0o600)
+            public_key = re.search(
+                r"^# public key: (age1\S+)$",
+                identity.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+            self.assertIsNotNone(public_key)
+            plaintext.write_bytes(expected_bytes)
+
+            with ciphertext.open("wb") as output:
+                subprocess.run(
+                    [
+                        shutil.which("age"),
+                        "--encrypt",
+                        "--recipient",
+                        public_key.group(1),
+                        str(plaintext),
+                    ],
+                    check=True,
+                    env=safe_environment,
+                    stdout=output,
+                    stderr=subprocess.DEVNULL,
+                )
+            self.assertTrue(
+                ciphertext.read_bytes().startswith(b"age-encryption.org/v1\n")
+            )
+
+            with decrypted.open("wb") as output:
+                subprocess.run(
+                    [
+                        shutil.which("age"),
+                        "--decrypt",
+                        "--identity",
+                        str(identity),
+                        str(ciphertext),
+                    ],
+                    check=True,
+                    env=safe_environment,
+                    stdout=output,
+                    stderr=subprocess.DEVNULL,
+                )
+            self.assertEqual(decrypted.read_bytes(), expected_bytes)
+        finally:
+            shutil.rmtree(test_directory, ignore_errors=True)
+
+        self.assertFalse(test_directory.exists())
+
+
+class DatabaseConfigurationTests(SimpleTestCase):
     def test_database_url_must_use_postgresql(self):
         with patch.dict(
             os.environ,
