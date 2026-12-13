@@ -1235,6 +1235,7 @@ class NoteConcurrentUpdateTests(TransactionTestCase):
         from unittest.mock import patch
 
         from django.contrib.auth import get_user_model
+        from django.db import connections
         from django.db.models.query import QuerySet
         from django.test import Client
         from django.urls import reverse
@@ -1260,13 +1261,20 @@ class NoteConcurrentUpdateTests(TransactionTestCase):
             {"title": "Save A", "body": "Body A", "expected_version": 1},
             {"title": "Save B", "body": "Body B", "expected_version": 1},
         )
+
+        def post_from_separate_connection(client, data):
+            try:
+                return client.post(edit_url, data)
+            finally:
+                connections.close_all()
+
         with (
             patch.object(QuerySet, "update", wait_for_both_note_updates),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             responses = list(
                 executor.map(
-                    lambda pair: pair[0].post(edit_url, pair[1]),
+                    lambda pair: post_from_separate_connection(*pair),
                     zip(clients, submissions, strict=True),
                 )
             )
