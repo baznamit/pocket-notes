@@ -9,6 +9,7 @@ from django.db.models.functions import Length
 from django.db.models.lookups import LessThanOrEqual
 
 _NON_WHITESPACE_PATTERN = r"\S"
+MAX_BODY_LENGTH = 100_000
 
 
 class Note(models.Model):
@@ -36,7 +37,7 @@ class Note(models.Model):
                 name="notes_title_trimmed_nonempty",
             ),
             models.CheckConstraint(
-                condition=LessThanOrEqual(Length("body"), 100_000),
+                condition=LessThanOrEqual(Length("body"), MAX_BODY_LENGTH),
                 name="notes_body_max_length",
             ),
             models.CheckConstraint(

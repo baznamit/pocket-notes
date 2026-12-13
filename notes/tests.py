@@ -757,3 +757,257 @@ class NoteModelTests(TestCase):
             if index.name == "notes_owner_updated_idx"
         )
         self.assertEqual(index.fields, ["owner", "-updated_at"])
+
+
+class NoteCRUDTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth import get_user_model
+
+        user_model = get_user_model()
+        cls.owner = user_model.objects.create_user(username="crud-owner")
+        cls.other_owner = user_model.objects.create_user(username="crud-other-owner")
+
+    def setUp(self):
+        self.client.force_login(self.owner)
+
+    def test_empty_list_shows_an_empty_state(self):
+        from django.urls import reverse
+
+        response = self.client.get(reverse("note_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No notes yet")
+        self.assertEqual(list(response.context["notes"]), [])
+
+    def test_list_shows_only_owner_notes_in_recently_updated_order(self):
+        from datetime import timedelta
+
+        from django.urls import reverse
+        from django.utils import timezone
+
+        from notes.models import Note
+
+        older = Note.objects.create(owner=self.owner, title="Older note")
+        newer = Note.objects.create(owner=self.owner, title="Newer note")
+        foreign = Note.objects.create(owner=self.other_owner, title="Private note")
+        now = timezone.now()
+        Note.objects.filter(pk=older.pk).update(updated_at=now)
+        Note.objects.filter(pk=newer.pk).update(updated_at=now + timedelta(seconds=1))
+
+        response = self.client.get(reverse("note_list"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["notes"]), [newer, older])
+        self.assertNotContains(response, foreign.title)
+
+    def test_create_assigns_owner_and_ignores_forged_model_fields(self):
+        from django.urls import reverse
+
+        from notes.forms import NoteForm
+        from notes.models import Note
+
+        response = self.client.post(
+            reverse("note_create"),
+            {
+                "title": "New note",
+                "body": "  Saved body\n\n ",
+                "owner": self.other_owner.pk,
+                "version": 88,
+                "id": "00000000-0000-0000-0000-000000000001",
+            },
+        )
+
+        note = Note.objects.get(title="New note")
+        self.assertRedirects(response, reverse("note_detail", args=[note.pk]))
+        self.assertEqual(note.owner, self.owner)
+        self.assertEqual(note.body, "  Saved body\n\n ")
+        self.assertEqual(note.version, 1)
+        self.assertEqual(set(NoteForm.base_fields), {"title", "body"})
+
+    def test_detail_displays_note_content(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(
+            owner=self.owner,
+            title="Detail title",
+            body="First line\nSecond line",
+        )
+
+        response = self.client.get(reverse("note_detail", args=[note.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, note.title)
+        self.assertContains(response, "First line")
+        self.assertContains(response, "Second line")
+
+    def test_update_changes_only_title_and_body(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Before", body="Old")
+
+        response = self.client.post(
+            reverse("note_edit", args=[note.pk]),
+            {
+                "title": "After",
+                "body": "Updated body",
+                "owner": self.other_owner.pk,
+                "version": 700,
+            },
+        )
+
+        note.refresh_from_db()
+        self.assertRedirects(response, reverse("note_detail", args=[note.pk]))
+        self.assertEqual(note.title, "After")
+        self.assertEqual(note.body, "Updated body")
+        self.assertEqual(note.owner, self.owner)
+        self.assertEqual(note.version, 1)
+
+    def test_validation_failures_show_errors_and_preserve_submitted_values(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        response = self.client.post(
+            reverse("note_create"),
+            {"title": "   ", "body": "Keep this draft"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "This field is required.")
+        self.assertContains(response, "Keep this draft")
+        self.assertEqual(response.context["form"]["title"].value(), "   ")
+
+        response = self.client.post(
+            reverse("note_create"),
+            {"title": "Valid title", "body": "x" * 100_001},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Ensure this value has at most 100000 characters")
+        self.assertEqual(len(response.context["form"]["body"].value()), 100_001)
+
+        note = Note.objects.create(owner=self.owner, title="Original title")
+        response = self.client.post(
+            reverse("note_edit", args=[note.pk]),
+            {"title": "\t", "body": "Keep this update draft"},
+        )
+        note.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Keep this update draft")
+        self.assertEqual(
+            response.context["form"]["body"].value(), "Keep this update draft"
+        )
+        self.assertEqual(note.title, "Original title")
+
+    def test_delete_requires_confirmation_then_post_deletes(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Delete me")
+        delete_url = reverse("note_delete", args=[note.pk])
+
+        confirmation = self.client.get(delete_url)
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertTrue(Note.objects.filter(pk=note.pk).exists())
+
+        response = self.client.post(delete_url)
+
+        self.assertRedirects(response, reverse("note_list"))
+        self.assertFalse(Note.objects.filter(pk=note.pk).exists())
+
+    def test_anonymous_users_are_redirected_from_every_notes_endpoint(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Protected")
+        self.client.logout()
+        requests = (
+            ("get", reverse("note_list")),
+            ("get", reverse("note_create")),
+            ("post", reverse("note_create")),
+            ("get", reverse("note_detail", args=[note.pk])),
+            ("get", reverse("note_edit", args=[note.pk])),
+            ("post", reverse("note_edit", args=[note.pk])),
+            ("get", reverse("note_delete", args=[note.pk])),
+            ("post", reverse("note_delete", args=[note.pk])),
+        )
+
+        for method, url in requests:
+            with self.subTest(method=method, url=url):
+                response = getattr(self.client, method)(url)
+                self.assertRedirects(
+                    response,
+                    f"{reverse('login')}?next={url}",
+                    fetch_redirect_response=False,
+                )
+
+    def test_foreign_note_uuid_is_not_found_for_detail_edit_or_delete(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.other_owner, title="Other owner's note")
+        urls = (
+            reverse("note_detail", args=[note.pk]),
+            reverse("note_edit", args=[note.pk]),
+            reverse("note_delete", args=[note.pk]),
+        )
+
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(
+            self.client.post(reverse("note_edit", args=[note.pk]), {}).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(reverse("note_delete", args=[note.pk]), {}).status_code,
+            404,
+        )
+
+    def test_csrf_rejects_create_update_and_delete_posts_without_a_token(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        note = Note.objects.create(owner=self.owner, title="Protected note")
+
+        requests = (
+            (reverse("note_create"), {"title": "New", "body": ""}),
+            (reverse("note_edit", args=[note.pk]), {"title": "Changed", "body": ""}),
+            (reverse("note_delete", args=[note.pk]), {}),
+        )
+        for url, data in requests:
+            with self.subTest(url=url):
+                self.assertEqual(csrf_client.post(url, data).status_code, 403)
+        self.assertTrue(Note.objects.filter(pk=note.pk).exists())
+
+    def test_all_note_pages_use_private_no_store_cache_headers(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Private")
+        urls = (
+            reverse("note_list"),
+            reverse("note_create"),
+            reverse("note_detail", args=[note.pk]),
+            reverse("note_edit", args=[note.pk]),
+            reverse("note_delete", args=[note.pk]),
+        )
+        expected = "max-age=0, no-cache, no-store, must-revalidate, private"
+
+        for url in urls:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Cache-Control"], expected)

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}{{ note.title }} · Pocket Notes{% endblock %}
+
+{% block content %}
+<article class="page-shell narrow-shell">
+  <p class="eyebrow"><a href="{% url 'note_list' %}">Your notes</a></p>
+  <div class="detail-heading">
+    <h1>{{ note.title }}</h1>
+    <time datetime="{{ note.updated_at|date:'c' }}">
+      Updated {{ note.updated_at|date:"M j, Y, g:i a" }}
+    </time>
+  </div>
+
+  <div class="note-body">
+    {% if note.body %}
+      {{ note.body|linebreaksbr }}
+    {% else %}
+      <p class="muted">This note has no body text.</p>
+    {% endif %}
+  </div>
+
+  <div class="form-actions">
+    <a class="button" href="{% url 'note_edit' pk=note.pk %}">Edit note</a>
+    <a class="text-link danger-link" href="{% url 'note_delete' pk=note.pk %}">Delete</a>
+  </div>
+</article>
+{% endblock %}
