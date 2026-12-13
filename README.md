@@ -1,8 +1,36 @@
 # Pocket Notes
 
-A minimal Django foundation for a personal online notepad. This repository
-contains the project skeleton and database integration foundation only; note
-management, registration, and production provisioning are not implemented.
+A private Django notepad with authenticated note management and a portable JSON
+export. Public registration and production provisioning are not implemented.
+
+## Notes JSON export
+
+An authenticated user can download only their own notes from
+`GET /notes/export/`. The UTF-8 JSON attachment is named
+`pocket-notes-YYYY-MM-DD.json` and uses this versioned structure:
+
+```json
+{
+  "format": "pocket-notes-export",
+  "format_version": 1,
+  "exported_at": "2026-12-13T10:11:12Z",
+  "notes": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "title": "Example",
+      "body": "First line\nSecond line",
+      "created_at": "2026-12-12T09:30:00Z",
+      "updated_at": "2026-12-13T10:00:00Z"
+    }
+  ]
+}
+```
+
+Notes are ordered by most recently updated first, with UUID descending as a
+stable tie-breaker. Timestamps are UTC ISO-8601 strings. The export includes
+note IDs and content, but excludes owner IDs, internal versions, authentication
+data, and database details. This is a content export, not a database backup;
+import is not implemented.
 
 ## Requirements
 

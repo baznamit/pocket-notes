@@ -9,7 +9,10 @@
       <p class="eyebrow">Your space</p>
       <h1>Your notes</h1>
     </div>
-    <a class="button" href="{% url 'note_create' %}">New note</a>
+    <div class="page-actions">
+      <a class="text-link" href="{% url 'note_export' %}">Export notes</a>
+      <a class="button" href="{% url 'note_create' %}">New note</a>
+    </div>
   </div>
 
   {% if notes %}

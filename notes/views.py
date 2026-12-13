@@ -2,7 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import F
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -24,6 +24,45 @@ def home(request):
 def note_list(request):
     notes = Note.objects.filter(owner=request.user).order_by("-updated_at", "-id")
     return render(request, "notes/note_list.html", {"notes": notes})
+
+
+@never_cache
+@login_required
+@require_GET
+def note_export(request):
+    utc = timezone.get_fixed_timezone(0)
+    exported_at = timezone.now().astimezone(utc)
+    notes = Note.objects.filter(owner=request.user).order_by("-updated_at", "-id")
+    exported_notes = [
+        {
+            "id": str(note["id"]),
+            "title": note["title"],
+            "body": note["body"],
+            "created_at": note["created_at"]
+            .astimezone(utc)
+            .isoformat()
+            .replace("+00:00", "Z"),
+            "updated_at": note["updated_at"]
+            .astimezone(utc)
+            .isoformat()
+            .replace("+00:00", "Z"),
+        }
+        for note in notes.values("id", "title", "body", "created_at", "updated_at")
+    ]
+    response = JsonResponse(
+        {
+            "format": "pocket-notes-export",
+            "format_version": 1,
+            "exported_at": exported_at.isoformat().replace("+00:00", "Z"),
+            "notes": exported_notes,
+        },
+        json_dumps_params={"ensure_ascii": False},
+        content_type="application/json; charset=utf-8",
+    )
+    response["Content-Disposition"] = (
+        f'attachment; filename="pocket-notes-{exported_at:%Y-%m-%d}.json"'
+    )
+    return response
 
 
 @never_cache

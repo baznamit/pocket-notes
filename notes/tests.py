@@ -759,6 +759,139 @@ class NoteModelTests(TestCase):
         self.assertEqual(index.fields, ["owner", "-updated_at"])
 
 
+class NoteExportTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth import get_user_model
+
+        user_model = get_user_model()
+        cls.owner = user_model.objects.create_user(username="export-owner")
+        cls.other_owner = user_model.objects.create_user(username="export-other")
+
+    def setUp(self):
+        self.client.force_login(self.owner)
+
+    def test_export_requires_authentication(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        response = Client().get(reverse("note_export"))
+
+        self.assertRedirects(
+            response,
+            f"{reverse('login')}?next={reverse('note_export')}",
+        )
+
+    def test_export_is_owner_scoped_and_has_stable_schema_and_order(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        tied_first = Note.objects.create(
+            id="00000000-0000-0000-0000-000000000001",
+            owner=self.owner,
+            title="Café 📝",
+            body="First line\n第二行\n🙂",
+            version=3,
+        )
+        tied_last = Note.objects.create(
+            id="00000000-0000-0000-0000-000000000002",
+            owner=self.owner,
+            title="Tie breaker",
+            body="Same update time",
+        )
+        older = Note.objects.create(
+            id="00000000-0000-0000-0000-000000000003",
+            owner=self.owner,
+            title="Older note",
+        )
+        foreign = Note.objects.create(
+            owner=self.other_owner,
+            title="Do not export",
+            body="Private to another user",
+        )
+        created_at = datetime(2026, 2, 3, 4, 5, tzinfo=timezone.utc)
+        tied_update = datetime(2026, 2, 5, 4, 5, tzinfo=timezone.utc)
+        old_update = datetime(2026, 2, 4, 4, 5, tzinfo=timezone.utc)
+        Note.objects.filter(pk=tied_first.pk).update(
+            created_at=created_at, updated_at=tied_update
+        )
+        Note.objects.filter(pk=tied_last.pk).update(
+            created_at=created_at, updated_at=tied_update
+        )
+        Note.objects.filter(pk=older.pk).update(
+            created_at=created_at, updated_at=old_update
+        )
+        Note.objects.filter(pk=foreign.pk).update(
+            created_at=created_at, updated_at=tied_update
+        )
+        exported_at = datetime(2026, 2, 6, 7, 8, 9, tzinfo=timezone.utc)
+
+        with patch("notes.views.timezone.now", return_value=exported_at):
+            response = self.client.get(reverse("note_export"))
+
+        payload = response.json()
+        self.assertEqual(
+            set(payload), {"format", "format_version", "exported_at", "notes"}
+        )
+        self.assertEqual(payload["format"], "pocket-notes-export")
+        self.assertEqual(payload["format_version"], 1)
+        self.assertEqual(payload["exported_at"], "2026-02-06T07:08:09Z")
+        self.assertEqual(
+            [note["id"] for note in payload["notes"]],
+            [str(tied_last.pk), str(tied_first.pk), str(older.pk)],
+        )
+
+        exported_note = payload["notes"][1]
+        self.assertEqual(
+            set(exported_note),
+            {"id", "title", "body", "created_at", "updated_at"},
+        )
+        self.assertEqual(exported_note["id"], str(tied_first.pk))
+        self.assertEqual(exported_note["title"], "Café 📝")
+        self.assertEqual(exported_note["body"], "First line\n第二行\n🙂")
+        self.assertEqual(exported_note["created_at"], "2026-02-03T04:05:00Z")
+        self.assertEqual(exported_note["updated_at"], "2026-02-05T04:05:00Z")
+        self.assertNotIn("Do not export", response.content.decode("utf-8"))
+        self.assertNotIn("owner", exported_note)
+        self.assertNotIn("version", exported_note)
+        self.assertIn("Café 📝".encode("utf-8"), response.content)
+
+    def test_empty_export_has_expected_download_headers(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        from django.urls import reverse
+
+        exported_at = datetime(2026, 12, 13, 10, 11, 12, tzinfo=timezone.utc)
+        with patch("notes.views.timezone.now", return_value=exported_at):
+            response = self.client.get(reverse("note_export"))
+
+        self.assertEqual(response.json()["notes"], [])
+        self.assertEqual(
+            response["Content-Disposition"],
+            'attachment; filename="pocket-notes-2026-12-13.json"',
+        )
+        self.assertEqual(response["Content-Type"], "application/json; charset=utf-8")
+        self.assertEqual(
+            response["Cache-Control"],
+            "max-age=0, no-cache, no-store, must-revalidate, private",
+        )
+
+    def test_notes_list_has_an_export_link(self):
+        from django.urls import reverse
+
+        response = self.client.get(reverse("note_list"))
+
+        self.assertContains(
+            response,
+            f'href="{reverse("note_export")}">Export notes</a>',
+        )
+
+
 class NoteCRUDTests(TestCase):
     @classmethod
     def setUpTestData(cls):
