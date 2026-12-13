@@ -8,8 +8,20 @@
   <h1>Delete this note?</h1>
   <p class="confirm-copy">“{{ note.title }}” will be permanently deleted.</p>
 
+  {% if conflict %}
+    <div class="conflict-panel" role="alert">
+      <p>This note changed since the confirmation page was opened. Nothing was deleted.</p>
+      <a class="text-link" href="{% url 'note_delete' pk=note.pk %}">Reload latest confirmation</a>
+    </div>
+  {% endif %}
+
   <form class="form-actions" method="post">
     {% csrf_token %}
+    {{ form.expected_version }}
+    {% for error in form.expected_version.errors %}
+      <span class="field-error" role="alert">{{ error }}</span>
+    {% endfor %}
+    {{ form.non_field_errors }}
     <button class="button danger-button" type="submit">Delete note</button>
     <a class="text-link" href="{% url 'note_detail' pk=note.pk %}">Cancel</a>
   </form>

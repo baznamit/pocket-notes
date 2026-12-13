@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import reverse
 
 from config.env import (
@@ -844,28 +844,162 @@ class NoteCRUDTests(TestCase):
         self.assertContains(response, "Second line")
 
     def test_update_changes_only_title_and_body(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
         from django.urls import reverse
 
         from notes.models import Note
 
         note = Note.objects.create(owner=self.owner, title="Before", body="Old")
+        original_updated_at = note.updated_at
+        edit_url = reverse("note_edit", args=[note.pk])
+        edit_page = self.client.get(edit_url)
+        expected_version = edit_page.context["form"]["expected_version"].value()
+        self.assertContains(edit_page, 'name="expected_version"')
+        self.assertContains(edit_page, 'type="hidden"')
+        self.assertNotContains(edit_page, 'name="version"')
+        updated_at = original_updated_at + timedelta(seconds=1)
 
-        response = self.client.post(
-            reverse("note_edit", args=[note.pk]),
-            {
-                "title": "After",
-                "body": "Updated body",
-                "owner": self.other_owner.pk,
-                "version": 700,
-            },
-        )
+        with patch("notes.views.timezone.now", return_value=updated_at):
+            response = self.client.post(
+                edit_url,
+                {
+                    "title": "After",
+                    "body": "Updated body",
+                    "expected_version": expected_version,
+                    "owner": self.other_owner.pk,
+                    "version": 700,
+                },
+            )
 
         note.refresh_from_db()
         self.assertRedirects(response, reverse("note_detail", args=[note.pk]))
         self.assertEqual(note.title, "After")
         self.assertEqual(note.body, "Updated body")
         self.assertEqual(note.owner, self.owner)
-        self.assertEqual(note.version, 1)
+        self.assertEqual(note.version, 2)
+        self.assertGreater(note.updated_at, original_updated_at)
+
+    def test_stale_edit_returns_conflict_preserves_draft_and_keeps_database_content(
+        self,
+    ):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Original", body="Base")
+        edit_url = reverse("note_edit", args=[note.pk])
+        first = self.client.post(
+            edit_url,
+            {"title": "Latest title", "body": "Latest body", "expected_version": 1},
+        )
+        self.assertRedirects(first, reverse("note_detail", args=[note.pk]))
+
+        stale = self.client.post(
+            edit_url,
+            {
+                "title": "Stale draft title",
+                "body": "Stale draft body",
+                "expected_version": 1,
+            },
+        )
+
+        note.refresh_from_db()
+        self.assertEqual(stale.status_code, 409)
+        self.assertContains(
+            stale, "This note changed after you opened it", status_code=409
+        )
+        self.assertContains(stale, "Stale draft title", status_code=409)
+        self.assertContains(stale, "Stale draft body", status_code=409)
+        self.assertEqual(stale.context["form"]["expected_version"].value(), "1")
+        self.assertEqual(note.title, "Latest title")
+        self.assertEqual(note.body, "Latest body")
+        self.assertEqual(note.version, 2)
+
+    def test_two_clients_with_the_same_initial_version_only_first_update_succeeds(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Initial", body="Body")
+        client_a = Client()
+        client_b = Client()
+        client_a.force_login(self.owner)
+        client_b.force_login(self.owner)
+        edit_url = reverse("note_edit", args=[note.pk])
+        form_a = client_a.get(edit_url).context["form"]
+        form_b = client_b.get(edit_url).context["form"]
+        version_a = form_a["expected_version"].value()
+        version_b = form_b["expected_version"].value()
+        self.assertEqual(version_a, version_b)
+
+        first = client_a.post(
+            edit_url,
+            {"title": "First save", "body": "A", "expected_version": version_a},
+        )
+        second = client_b.post(
+            edit_url,
+            {"title": "Second save", "body": "B", "expected_version": version_b},
+        )
+
+        note.refresh_from_db()
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(note.title, "First save")
+        self.assertEqual(note.body, "A")
+        self.assertEqual(note.version, 2)
+
+    def test_missing_or_invalid_edit_versions_do_not_modify_the_note(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Original", body="Body")
+        edit_url = reverse("note_edit", args=[note.pk])
+        invalid_tokens = (
+            ("missing", None),
+            ("malformed", "not-an-integer"),
+            ("zero", "0"),
+            ("negative", "-1"),
+        )
+
+        for label, token in invalid_tokens:
+            with self.subTest(version=label):
+                data = {"title": "Attempted update", "body": "Changed"}
+                if token is not None:
+                    data["expected_version"] = token
+                response = self.client.post(edit_url, data)
+                note.refresh_from_db()
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("expected_version", response.context["form"].errors)
+                self.assertEqual(note.title, "Original")
+                self.assertEqual(note.body, "Body")
+                self.assertEqual(note.version, 1)
+
+    def test_note_deleted_after_edit_page_load_returns_not_found_on_submit(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Will be deleted")
+        edit_url = reverse("note_edit", args=[note.pk])
+        expected_version = (
+            self.client.get(edit_url).context["form"]["expected_version"].value()
+        )
+        Note.objects.filter(pk=note.pk, owner=self.owner).delete()
+
+        response = self.client.post(
+            edit_url,
+            {
+                "title": "Draft",
+                "body": "Draft body",
+                "expected_version": expected_version,
+            },
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     def test_validation_failures_show_errors_and_preserve_submitted_values(self):
         from django.urls import reverse
@@ -893,7 +1027,11 @@ class NoteCRUDTests(TestCase):
         note = Note.objects.create(owner=self.owner, title="Original title")
         response = self.client.post(
             reverse("note_edit", args=[note.pk]),
-            {"title": "\t", "body": "Keep this update draft"},
+            {
+                "title": "\t",
+                "body": "Keep this update draft",
+                "expected_version": 1,
+            },
         )
         note.refresh_from_db()
         self.assertEqual(response.status_code, 200)
@@ -914,11 +1052,88 @@ class NoteCRUDTests(TestCase):
         confirmation = self.client.get(delete_url)
         self.assertEqual(confirmation.status_code, 200)
         self.assertTrue(Note.objects.filter(pk=note.pk).exists())
+        expected_version = confirmation.context["form"]["expected_version"].value()
+        self.assertContains(confirmation, 'name="expected_version"')
+        self.assertContains(confirmation, 'type="hidden"')
 
-        response = self.client.post(delete_url)
+        response = self.client.post(
+            delete_url,
+            {"expected_version": expected_version},
+        )
 
         self.assertRedirects(response, reverse("note_list"))
         self.assertFalse(Note.objects.filter(pk=note.pk).exists())
+
+    def test_stale_delete_returns_conflict_and_preserves_the_newer_note(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Original", body="Old")
+        delete_url = reverse("note_delete", args=[note.pk])
+        confirmation = self.client.get(delete_url)
+        expected_version = confirmation.context["form"]["expected_version"].value()
+
+        update = self.client.post(
+            reverse("note_edit", args=[note.pk]),
+            {"title": "Newer title", "body": "Newer body", "expected_version": 1},
+        )
+        self.assertEqual(update.status_code, 302)
+
+        response = self.client.post(
+            delete_url,
+            {"expected_version": expected_version},
+        )
+
+        note.refresh_from_db()
+        self.assertEqual(response.status_code, 409)
+        self.assertContains(response, "Nothing was deleted", status_code=409)
+        self.assertContains(response, "Reload latest confirmation", status_code=409)
+        self.assertEqual(response.context["form"]["expected_version"].value(), "1")
+        self.assertEqual(note.title, "Newer title")
+        self.assertEqual(note.body, "Newer body")
+        self.assertEqual(note.version, 2)
+
+    def test_missing_or_invalid_delete_versions_do_not_delete_notes(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Keep this note")
+        delete_url = reverse("note_delete", args=[note.pk])
+        invalid_tokens = (
+            ("missing", None),
+            ("malformed", "not-an-integer"),
+            ("zero", "0"),
+            ("negative", "-1"),
+        )
+
+        for label, token in invalid_tokens:
+            with self.subTest(version=label):
+                data = {} if token is None else {"expected_version": token}
+                response = self.client.post(delete_url, data)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("expected_version", response.context["form"].errors)
+                self.assertTrue(Note.objects.filter(pk=note.pk).exists())
+
+    def test_note_deleted_after_confirmation_load_returns_not_found(self):
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="Will be deleted")
+        delete_url = reverse("note_delete", args=[note.pk])
+        expected_version = (
+            self.client.get(delete_url).context["form"]["expected_version"].value()
+        )
+        Note.objects.filter(pk=note.pk, owner=self.owner).delete()
+
+        response = self.client.post(
+            delete_url,
+            {"expected_version": expected_version},
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     def test_anonymous_users_are_redirected_from_every_notes_endpoint(self):
         from django.urls import reverse
@@ -1011,3 +1226,56 @@ class NoteCRUDTests(TestCase):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response["Cache-Control"], expected)
+
+
+class NoteConcurrentUpdateTests(TransactionTestCase):
+    def test_concurrent_updates_from_separate_connections_have_one_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+
+        from django.contrib.auth import get_user_model
+        from django.db.models.query import QuerySet
+        from django.test import Client
+        from django.urls import reverse
+
+        from notes.models import Note
+
+        owner = get_user_model().objects.create_user(username="concurrent-owner")
+        note = Note.objects.create(owner=owner, title="Initial", body="Base")
+        edit_url = reverse("note_edit", args=[note.pk])
+        clients = (Client(), Client())
+        for client in clients:
+            client.force_login(owner)
+
+        update_barrier = Barrier(2)
+        original_update = QuerySet.update
+
+        def wait_for_both_note_updates(queryset, *args, **kwargs):
+            if queryset.model is Note and "version" in kwargs:
+                update_barrier.wait(timeout=10)
+            return original_update(queryset, *args, **kwargs)
+
+        submissions = (
+            {"title": "Save A", "body": "Body A", "expected_version": 1},
+            {"title": "Save B", "body": "Body B", "expected_version": 1},
+        )
+        with (
+            patch.object(QuerySet, "update", wait_for_both_note_updates),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            responses = list(
+                executor.map(
+                    lambda pair: pair[0].post(edit_url, pair[1]),
+                    zip(clients, submissions, strict=True),
+                )
+            )
+
+        note.refresh_from_db()
+        self.assertCountEqual(
+            [response.status_code for response in responses], [302, 409]
+        )
+        self.assertEqual(note.version, 2)
+        self.assertIn(note.title, {"Save A", "Save B"})
+        expected_body = "Body A" if note.title == "Save A" else "Body B"
+        self.assertEqual(note.body, expected_body)

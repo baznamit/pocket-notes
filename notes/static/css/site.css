@@ -109,6 +109,18 @@ h1 {
   background: #edf3e8;
 }
 
+.conflict-panel {
+  margin: 1.25rem 0;
+  padding: 1rem;
+  border: 1px solid #d29b56;
+  border-radius: 0.5rem;
+  background: #fff3df;
+}
+
+.conflict-panel p {
+  margin-top: 0;
+}
+
 .page-shell {
   width: min(100%, 54rem);
 }

@@ -14,3 +14,17 @@ class NoteForm(forms.ModelForm):
     class Meta:
         model = Note
         fields = ("title", "body")
+
+
+class NoteEditForm(NoteForm):
+    expected_version = forms.IntegerField(
+        min_value=1,
+        widget=forms.HiddenInput,
+    )
+
+
+class NoteDeleteForm(forms.Form):
+    expected_version = forms.IntegerField(
+        min_value=1,
+        widget=forms.HiddenInput,
+    )
