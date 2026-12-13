@@ -631,3 +631,129 @@ class FoundationTests(TestCase):
     def test_csv_environment_values_are_trimmed_and_empty_values_ignored(self):
         with patch.dict(os.environ, {"TEST_CSV_SETTING": " one, , two "}):
             self.assertEqual(read_csv("TEST_CSV_SETTING"), ["one", "two"])
+
+
+class NoteModelTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth import get_user_model
+
+        cls.owner = get_user_model().objects.create_user(username="note-owner")
+
+    def test_note_creation_uses_uuid_defaults_and_allows_empty_body(self):
+        import uuid
+
+        from notes.models import Note
+
+        note = Note.objects.create(owner=self.owner, title="A note")
+
+        self.assertIsInstance(note.id, uuid.UUID)
+        self.assertEqual(note.owner, self.owner)
+        self.assertEqual(note.title, "A note")
+        self.assertEqual(note.body, "")
+        self.assertEqual(note.version, 1)
+        self.assertIsNotNone(note.created_at)
+        self.assertIsNotNone(note.updated_at)
+
+    def test_owner_is_required_and_related_to_django_user_model(self):
+        from django.contrib.auth import get_user_model
+        from django.core.exceptions import ValidationError
+
+        from notes.models import Note
+
+        note = Note(title="A note")
+        with self.assertRaises(ValidationError) as raised:
+            note.full_clean()
+
+        self.assertIn("owner", raised.exception.message_dict)
+        self.assertIs(
+            Note._meta.get_field("owner").remote_field.model, get_user_model()
+        )
+
+    def test_title_is_trimmed_and_required_and_has_a_200_character_limit(self):
+        from django.core.exceptions import ValidationError
+
+        from notes.models import Note
+
+        note = Note(owner=self.owner, title="  A note  ")
+        note.full_clean()
+        self.assertEqual(note.title, "A note")
+
+        for title in ("   ", "\t", "\n", "\r", "t" * 201):
+            with self.subTest(title_length=len(title)):
+                note = Note(owner=self.owner, title=title)
+                with self.assertRaises(ValidationError):
+                    note.full_clean()
+
+    def test_database_rejects_whitespace_only_titles_and_invalid_note_values(self):
+        from django.db import IntegrityError, transaction
+
+        from notes.models import Note
+
+        invalid_notes = (
+            ("empty title", {"title": ""}),
+            ("space-only title", {"title": "   "}),
+            ("tab-only title", {"title": "\t"}),
+            ("newline-only title", {"title": "\n"}),
+            ("carriage-return-only title", {"title": "\r"}),
+            ("oversized body", {"title": "A note", "body": "b" * 100_001}),
+            ("zero version", {"title": "A note", "version": 0}),
+            ("negative version", {"title": "A note", "version": -1}),
+            ("null owner", {"owner": None, "title": "A note"}),
+        )
+        for case, values in invalid_notes:
+            with self.subTest(case=case):
+                note_values = {"owner": self.owner, **values}
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    Note.objects.create(**note_values)
+
+    def test_database_rejects_a_title_longer_than_200_characters(self):
+        from django.db import DataError, transaction
+
+        from notes.models import Note
+
+        with self.assertRaises(DataError), transaction.atomic():
+            Note.objects.create(owner=self.owner, title="t" * 201)
+
+    def test_deleting_an_owner_only_deletes_their_notes(self):
+        from django.contrib.auth import get_user_model
+
+        from notes.models import Note
+
+        another_owner = get_user_model().objects.create_user(username="another-owner")
+        owned_note = Note.objects.create(owner=self.owner, title="Owner note")
+        another_note = Note.objects.create(owner=another_owner, title="Other note")
+
+        self.owner.delete()
+
+        self.assertFalse(Note.objects.filter(pk=owned_note.pk).exists())
+        self.assertTrue(Note.objects.filter(pk=another_note.pk).exists())
+
+    def test_timestamps_are_server_managed_and_updated_at_advances_on_save(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+
+        from notes.models import Note
+
+        created = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        updated = created + timedelta(minutes=1)
+        with patch(
+            "django.db.models.fields.timezone.now",
+            side_effect=[created, created, updated],
+        ):
+            note = Note.objects.create(owner=self.owner, title="A note")
+            note.title = "Updated note"
+            note.save()
+
+        self.assertEqual(note.created_at, created)
+        self.assertEqual(note.updated_at, updated)
+
+    def test_list_index_orders_each_owner_by_updated_time(self):
+        from notes.models import Note
+
+        index = next(
+            index
+            for index in Note._meta.indexes
+            if index.name == "notes_owner_updated_idx"
+        )
+        self.assertEqual(index.fields, ["owner", "-updated_at"])
