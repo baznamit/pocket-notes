@@ -6,10 +6,11 @@ from pathlib import Path
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
-APPLICATION_SCHEMA = "pocket_notes"
-RUNTIME_DATABASE_USERNAME = "pocket_notes_runtime.mvrpcuralzvuqtkjglfp"
-MIGRATION_DATABASE_USERNAME = "pocket_notes_migrator.mvrpcuralzvuqtkjglfp"
-BACKUP_DATABASE_USERNAME = "pocket_notes_backup.mvrpcuralzvuqtkjglfp"
+from config.database_roles import (
+    APPLICATION_SCHEMA,
+    RUNTIME_DATABASE_USERNAME,
+)
+
 VALID_SSL_MODES = {
     "disable",
     "allow",

@@ -11,8 +11,25 @@
   <body>
     <header class="site-header">
       <a class="wordmark" href="{% url 'home' %}">pocket-notes</a>
+      {% if user.is_authenticated %}
+        <nav class="site-nav" aria-label="Main navigation">
+          <a href="{% url 'note_list' %}">All notes</a>
+          <a href="{% url 'note_create' %}">New note</a>
+          <form method="post" action="{% url 'logout' %}">
+            {% csrf_token %}
+            <button class="link-button" type="submit">Sign out</button>
+          </form>
+        </nav>
+      {% endif %}
     </header>
     <main>
+      {% if messages %}
+        <div class="messages" role="status" aria-live="polite">
+          {% for message in messages %}
+            <p class="message">{{ message }}</p>
+          {% endfor %}
+        </div>
+      {% endif %}
       {% block content %}{% endblock %}
     </main>
   </body>

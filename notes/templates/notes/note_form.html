@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block title %}{% if is_new %}New note{% else %}Edit note{% endif %} · Pocket Notes{% endblock %}
+
+{% block content %}
+<section class="page-shell narrow-shell">
+  <p class="eyebrow"><a href="{% url 'note_list' %}">Your notes</a></p>
+  <h1>{% if is_new %}New note{% else %}Edit note{% endif %}</h1>
+
+  {% if conflict %}
+    <div class="conflict-panel" role="alert">
+      <p>Your submitted title and body are still here. Copy your draft before reloading the latest saved note.</p>
+      <a class="text-link" href="{% url 'note_edit' pk=note.pk %}">Load latest saved note</a>
+    </div>
+  {% endif %}
+
+  <form class="note-form" method="post">
+    {% csrf_token %}
+    {% if not is_new %}
+      {{ form.expected_version }}
+      {% for error in form.expected_version.errors %}
+        <p class="field-error" role="alert">{{ error }}</p>
+      {% endfor %}
+    {% endif %}
+    {{ form.non_field_errors }}
+    {% for field in form.visible_fields %}
+      <div class="form-field{% if field.errors %} has-errors{% endif %}">
+        {{ field.label_tag }}
+        {{ field }}
+        {% if field.help_text %}<p class="help-text">{{ field.help_text }}</p>{% endif %}
+        {% for error in field.errors %}
+          <p class="field-error">{{ error }}</p>
+        {% endfor %}
+      </div>
+    {% endfor %}
+
+    <div class="form-actions">
+      <button class="button" type="submit">Save note</button>
+      {% if is_new %}
+        <a class="text-link" href="{% url 'note_list' %}">Cancel</a>
+      {% else %}
+        <a class="text-link" href="{% url 'note_detail' pk=note.pk %}">Cancel</a>
+      {% endif %}
+    </div>
+  </form>
+</section>
+{% endblock %}

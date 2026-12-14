@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}Your notes · Pocket Notes{% endblock %}
+
+{% block content %}
+<section class="page-shell">
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">Your space</p>
+      <h1>Your notes</h1>
+    </div>
+    <div class="page-actions">
+      <a class="text-link" href="{% url 'note_export' %}">Export notes</a>
+      <a class="button" href="{% url 'note_create' %}">New note</a>
+    </div>
+  </div>
+
+  {% if notes %}
+    <ul class="note-list">
+      {% for note in notes %}
+        <li>
+          <a class="note-card" href="{% url 'note_detail' pk=note.pk %}">
+            <div class="note-card-heading">
+              <h2>{{ note.title }}</h2>
+              <time datetime="{{ note.updated_at|date:'c' }}">
+                Updated {{ note.updated_at|date:"M j, Y, g:i a" }}
+              </time>
+            </div>
+            {% if note.body %}
+              <p class="note-preview">{{ note.body|truncatechars:180 }}</p>
+            {% else %}
+              <p class="note-preview muted">No body text</p>
+            {% endif %}
+          </a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <div class="empty-state">
+      <h2>No notes yet</h2>
+      <p>Create a note to keep something you want to remember.</p>
+      <a class="button" href="{% url 'note_create' %}">Create your first note</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

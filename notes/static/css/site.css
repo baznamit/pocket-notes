@@ -18,6 +18,9 @@ body {
 }
 
 .site-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   width: min(100% - 3rem, 68rem);
   margin: 0 auto;
   padding: 1.5rem 0;
@@ -61,4 +64,294 @@ h1 {
 .intro {
   color: #666b60;
   font-size: clamp(1rem, 3vw, 1.2rem);
+}
+
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.site-nav a,
+.text-link,
+.eyebrow a {
+  color: #43523a;
+  font-weight: 600;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.2em;
+}
+
+.site-nav form {
+  margin: 0;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  color: #43523a;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.messages {
+  width: min(100%, 42rem);
+}
+
+.message {
+  margin: 0 0 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid #b8c8aa;
+  border-radius: 0.5rem;
+  background: #edf3e8;
+}
+
+.conflict-panel {
+  margin: 1.25rem 0;
+  padding: 1rem;
+  border: 1px solid #d29b56;
+  border-radius: 0.5rem;
+  background: #fff3df;
+}
+
+.conflict-panel p {
+  margin-top: 0;
+}
+
+.page-shell {
+  width: min(100%, 54rem);
+}
+
+.narrow-shell {
+  width: min(100%, 42rem);
+}
+
+.page-heading,
+.note-card-heading,
+.detail-heading,
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.page-heading {
+  margin-bottom: 1.5rem;
+}
+
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.page-heading h1,
+.narrow-shell h1 {
+  margin-top: 0.5rem;
+  font-size: clamp(2rem, 6vw, 3rem);
+}
+
+.button,
+button.button {
+  display: inline-flex;
+  min-height: 2.8rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.7rem 1rem;
+  border: 1px solid #34432d;
+  border-radius: 0.5rem;
+  color: #fff;
+  background: #34432d;
+  font: inherit;
+  font-weight: 650;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover,
+button.button:hover {
+  background: #263321;
+}
+
+.note-list {
+  display: grid;
+  gap: 0.8rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.note-card {
+  display: block;
+  padding: 1.1rem 1.2rem;
+  border: 1px solid #deded5;
+  border-radius: 0.75rem;
+  color: inherit;
+  background: #fff;
+  text-decoration: none;
+}
+
+.note-card:hover {
+  border-color: #9da991;
+}
+
+.note-card h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.note-card time,
+.detail-heading time {
+  color: #68705c;
+  font-size: 0.85rem;
+}
+
+.note-preview {
+  margin: 0.6rem 0 0;
+  color: #53584e;
+  overflow-wrap: anywhere;
+}
+
+.muted,
+.help-text {
+  color: #68705c;
+}
+
+.empty-state {
+  padding: 2rem;
+  border: 1px dashed #b7b9ac;
+  border-radius: 0.75rem;
+  background: #fbfaf7;
+}
+
+.empty-state h2 {
+  margin-top: 0;
+}
+
+.empty-state p {
+  margin-bottom: 1.25rem;
+  color: #60665a;
+}
+
+.note-form {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.form-field {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.form-field label {
+  font-weight: 650;
+}
+
+.form-field input,
+.form-field textarea {
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid #aeb1a4;
+  border-radius: 0.5rem;
+  color: inherit;
+  background: #fff;
+  font: inherit;
+}
+
+.form-field textarea {
+  min-height: 18rem;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.form-field input:focus,
+.form-field textarea:focus {
+  outline: 3px solid #bdcbb2;
+  outline-offset: 1px;
+  border-color: #43523a;
+}
+
+.field-error,
+.errorlist {
+  margin: 0;
+  color: #9b2924;
+}
+
+.errorlist {
+  padding-left: 1.2rem;
+}
+
+.form-actions {
+  justify-content: flex-start;
+  margin-top: 0.5rem;
+}
+
+.detail-heading {
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.note-body {
+  min-height: 5rem;
+  margin: 1.5rem 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  white-space: normal;
+}
+
+.confirm-copy {
+  margin: 1.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+.danger-link {
+  color: #9b2924;
+}
+
+.danger-button {
+  border-color: #8b2823;
+  background: #8b2823;
+}
+
+.danger-button:hover {
+  background: #701e1a;
+}
+
+@media (max-width: 38rem) {
+  .site-header {
+    width: min(100% - 2rem, 68rem);
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  .site-nav {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    font-size: 0.9rem;
+  }
+
+  .page-heading,
+  .note-card-heading {
+    align-items: flex-start;
+  }
+
+  .note-card-heading {
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .page-heading .button {
+    flex-shrink: 0;
+  }
+
+  .page-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }

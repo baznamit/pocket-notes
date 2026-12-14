@@ -43,6 +43,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -r requirements-dev.txt
+      - name: Install pinned age for the encryption round-trip test
+        run: |
+          python scripts/install_age.py --destination "$RUNNER_TEMP/age-bin"
+          echo "$RUNNER_TEMP/age-bin" >> "$GITHUB_PATH"
       - run: ruff check .
       - run: ruff format --check .
       - run: python manage.py check

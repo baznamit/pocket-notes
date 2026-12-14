@@ -5,8 +5,8 @@ from collections.abc import MutableMapping
 
 from django.core.exceptions import ImproperlyConfigured
 
+from config.database_roles import MIGRATION_DATABASE_USERNAME
 from config.env import (
-    MIGRATION_DATABASE_USERNAME,
     read_bool,
     validate_database_role,
 )
