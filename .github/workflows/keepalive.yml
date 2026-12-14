@@ -1,0 +1,57 @@
+name: Supabase Free Plan keep-alive
+
+on:
+  schedule:
+    - cron: "15 2,10,18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pocket-notes-supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TMPDIR: ${{ runner.temp }}
+
+    steps:
+      # actions/checkout v4.2.2, full commit SHA from the verified upstream release.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Configure Supabase CA certificate
+        env:
+          SUPABASE_CA_CERT_BASE64: ${{ vars.SUPABASE_CA_CERT_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          try:
+              certificate = base64.b64decode(
+                  os.environ["SUPABASE_CA_CERT_BASE64"], validate=True
+              )
+              if not certificate:
+                  raise ValueError
+              path = Path(os.environ["RUNNER_TEMP"]) / "supabase-ca.crt"
+              path.write_bytes(certificate)
+              path.chmod(0o600)
+          except (KeyError, ValueError):
+              raise SystemExit("Supabase CA certificate variable is missing or invalid.")
+          PY
+          echo "DATABASE_SSLROOTCERT=$RUNNER_TEMP/supabase-ca.crt" >> "$GITHUB_ENV"
+
+      - name: Run PostgreSQL keep-alive query
+        env:
+          KEEPALIVE_DATABASE_URL: ${{ secrets.KEEPALIVE_DATABASE_URL }}
+          KEEPALIVE_DATABASE_HOST: ${{ vars.KEEPALIVE_DATABASE_HOST }}
+          KEEPALIVE_DATABASE_PORT: ${{ vars.KEEPALIVE_DATABASE_PORT }}
+          KEEPALIVE_DATABASE_NAME: ${{ vars.KEEPALIVE_DATABASE_NAME }}
+          KEEPALIVE_DATABASE_USERNAME: ${{ vars.KEEPALIVE_DATABASE_USERNAME }}
+        run: python3 scripts/keepalive.py
